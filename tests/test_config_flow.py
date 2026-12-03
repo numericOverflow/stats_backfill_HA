@@ -236,11 +236,14 @@ async def test_hour_table_without_profile_baseline(
 ) -> None:
     result = await _to_preview(hass)
 
-    lines = result["description_placeholders"]["hour_table"].splitlines()
+    note, table = result["description_placeholders"]["hour_table"].split("\n\n")
+    lines = table.splitlines()
 
+    assert note == "**Backfill Method Selected: linear.**"
     assert len(lines) == 2 + 24
-    assert "Linear share" in lines[0]
+    assert "**✔ Linear share**" in lines[0]
     assert "Profile" not in lines[0]
+    assert lines[2].startswith("| 0 | 12 AM | **4.2%** |")
 
 
 async def test_hour_table_compares_linear_and_profile(
@@ -256,11 +259,17 @@ async def test_hour_table_compares_linear_and_profile(
     )
 
     assert result["step_id"] == "preview"
-    lines = result["description_placeholders"]["hour_table"].splitlines()
+    note, table = result["description_placeholders"]["hour_table"].split("\n\n")
+    lines = table.splitlines()
+    assert note == (
+        "**Backfill Method Selected: profile.** Linear shown only for comparison."
+    )
     assert len(lines) == 2 + 24
-    assert "Linear share" in lines[0]
-    assert "Profile share" in lines[0]
-    assert lines[2].startswith("| 0 | 12 AM | 4.2% |")
+    assert lines[0].index("**✔ Profile share**") < lines[0].index("Linear share")
+    assert "Linear (Compare)" in lines[0]
+    assert lines[2].startswith("| 0 | 12 AM | **")
+    assert "█" in table
+    assert "░" in table
     assert lines[-1].startswith("| 23 | 11 PM |")
 
 

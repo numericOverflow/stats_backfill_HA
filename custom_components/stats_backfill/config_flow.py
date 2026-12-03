@@ -55,6 +55,7 @@ from .const import (
     DEFAULT_SPIKE_FACTOR,
     DISPLAY_BAR_BLOCKS,
     DISPLAY_BAR_WIDTH,
+    DISPLAY_COMPARE_BLOCK,
     DISPLAY_DATE_FORMAT,
     DISPLAY_DATETIME_FORMAT,
     DISPLAY_PRECISION,
@@ -153,10 +154,12 @@ def _clock_hour(hour: int) -> str:
     return f"{hour % 12 or 12} {'AM' if hour < 12 else 'PM'}"
 
 
-def _bar(value: float, peak: float) -> str:
+def _bar(value: float, peak: float, *, solid: bool) -> str:
+    cells = value / peak * DISPLAY_BAR_WIDTH if peak > 0 else 0.0
+    if not solid:
+        return DISPLAY_COMPARE_BLOCK * round(cells)
     steps = len(DISPLAY_BAR_BLOCKS)
-    parts = round(value / peak * DISPLAY_BAR_WIDTH * steps) if peak > 0 else 0
-    full, rest = divmod(parts, steps)
+    full, rest = divmod(round(cells * steps), steps)
     partial = DISPLAY_BAR_BLOCKS[rest - 1] if rest else ""
     return DISPLAY_BAR_BLOCKS[-1] * full + partial
 
@@ -321,7 +324,12 @@ class BackfillOptionsFlow(OptionsFlow):
             description_placeholders={"count": str(len(self._gaps))},
         )
 
-    def _hour_profile(self, gap: Gap) -> tuple[float, ...]:
+    def _profile_for(
+        self, gap: Gap, distribution: Distribution
+    ) -> tuple[float, ...] | None:
+        """Hour-of-day weights for `distribution`; None means linear."""
+        if distribution is Distribution.LINEAR:
+            return None
         assert self._params is not None
         exclude = [*find_gaps(self._rows, self._params), gap]
         return hour_profile(
@@ -332,9 +340,7 @@ class BackfillOptionsFlow(OptionsFlow):
         )
 
     def _build_plan(self, gap: Gap, distribution: Distribution) -> Plan:
-        profile = (
-            self._hour_profile(gap) if distribution is Distribution.PROFILE else None
-        )
+        profile = self._profile_for(gap, distribution)
         return build_plan(self._rows, gap, dt_util.get_default_time_zone(), profile)
 
     def _gap_label(self, gap: Gap) -> str:
@@ -392,34 +398,46 @@ class BackfillOptionsFlow(OptionsFlow):
         }
 
     def _hour_table(self, unit: str) -> str:
-        """Linear vs. profile weighting per hour-of-day; profile only if available."""
+        """Selected mode first and highlighted; others shown for comparison."""
         assert self._plan is not None
         gap = self._plan.gap
         tz = dt_util.get_default_time_zone()
-        columns = {Distribution.LINEAR: hour_shares(gap, tz)}
-        with suppress(BackfillError):
-            columns[Distribution.PROFILE] = hour_shares(
-                gap, tz, self._hour_profile(gap)
-            )
+        selected = self._distribution
+        columns = {selected: hour_shares(gap, tz, self._profile_for(gap, selected))}
+        for mode in Distribution:
+            if mode is selected:
+                continue
+            with suppress(BackfillError):
+                columns[mode] = hour_shares(gap, tz, self._profile_for(gap, mode))
         peak = max(hour.amount for shares in columns.values() for hour in shares)
+        note = f"**Backfill Method Selected: {selected.value}.**"
+        compared = [mode.value.title() for mode in columns if mode is not selected]
+        if compared:
+            note += f" {', '.join(compared)} shown only for comparison."
         header = ["Hr", "Time"]
         for mode in columns:
             name = mode.value.title()
-            header += [f"{name} share", f"{name} ({unit})", name]
+            if mode is selected:
+                header += [
+                    f"**✔ {name} share**",
+                    f"**✔ {name} ({unit})**",
+                    f"**✔ {name} (Selected)**",
+                ]
+            else:
+                header += [f"{name} share", f"{name} ({unit})", f"{name} (Compare)"]
         lines = [
             f"| {' | '.join(header)} |",
             f"|{'---:|' * 2}{'---:|---:|:---|' * len(columns)}",
         ]
         for hour, shares in enumerate(zip(*columns.values(), strict=True)):
             cells = [str(hour), _clock_hour(hour)]
-            for share in shares:
-                cells += [
-                    f"{share.share:.1%}",
-                    _amount(share.amount),
-                    _bar(share.amount, peak),
-                ]
+            for mode, share in zip(columns, shares, strict=True):
+                values = [f"{share.share:.1%}", _amount(share.amount)]
+                if mode is selected:
+                    values = [f"**{value}**" for value in values]
+                cells += [*values, _bar(share.amount, peak, solid=mode is selected)]
             lines.append(f"| {' | '.join(cells)} |")
-        return "\n".join(lines)
+        return f"{note}\n\n" + "\n".join(lines)
 
     async def async_step_cancel(
         self, user_input: dict[str, Any] | None = None
