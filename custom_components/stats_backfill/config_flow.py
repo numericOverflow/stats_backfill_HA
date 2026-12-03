@@ -1,6 +1,7 @@
 """Config flow and backfill wizard (options flow) for Statistics Backfill."""
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
@@ -52,6 +53,8 @@ from .const import (
     DEFAULT_MIN_GAP_HOURS,
     DEFAULT_MIN_PROFILE_DAYS,
     DEFAULT_SPIKE_FACTOR,
+    DISPLAY_BAR_BLOCKS,
+    DISPLAY_BAR_WIDTH,
     DISPLAY_DATE_FORMAT,
     DISPLAY_DATETIME_FORMAT,
     DISPLAY_PRECISION,
@@ -72,6 +75,7 @@ from .engine import (
     find_gaps,
     fingerprint,
     hour_profile,
+    hour_shares,
     manual_gap,
 )
 from .recorder_io import async_apply_plan, async_fetch_rows, async_get_metadata
@@ -143,6 +147,18 @@ def _local_text(timestamp: float) -> str:
 
 def _amount(value: float) -> str:
     return f"{value:,.{DISPLAY_PRECISION}f}"
+
+
+def _clock_hour(hour: int) -> str:
+    return f"{hour % 12 or 12} {'AM' if hour < 12 else 'PM'}"
+
+
+def _bar(value: float, peak: float) -> str:
+    steps = len(DISPLAY_BAR_BLOCKS)
+    parts = round(value / peak * DISPLAY_BAR_WIDTH * steps) if peak > 0 else 0
+    full, rest = divmod(parts, steps)
+    partial = DISPLAY_BAR_BLOCKS[rest - 1] if rest else ""
+    return DISPLAY_BAR_BLOCKS[-1] * full + partial
 
 
 def _manual_window(user_input: dict[str, Any]) -> tuple[datetime, datetime] | None:
@@ -305,14 +321,21 @@ class BackfillOptionsFlow(OptionsFlow):
             description_placeholders={"count": str(len(self._gaps))},
         )
 
-    def _build_plan(self, gap: Gap, distribution: Distribution) -> Plan:
+    def _hour_profile(self, gap: Gap) -> tuple[float, ...]:
         assert self._params is not None
-        tz = dt_util.get_default_time_zone()
-        profile = None
-        if distribution is Distribution.PROFILE:
-            exclude = [*find_gaps(self._rows, self._params), gap]
-            profile = hour_profile(self._rows, exclude, tz, self._min_profile_days)
-        return build_plan(self._rows, gap, tz, profile)
+        exclude = [*find_gaps(self._rows, self._params), gap]
+        return hour_profile(
+            self._rows,
+            exclude,
+            dt_util.get_default_time_zone(),
+            self._min_profile_days,
+        )
+
+    def _build_plan(self, gap: Gap, distribution: Distribution) -> Plan:
+        profile = (
+            self._hour_profile(gap) if distribution is Distribution.PROFILE else None
+        )
+        return build_plan(self._rows, gap, dt_util.get_default_time_zone(), profile)
 
     def _gap_label(self, gap: Gap) -> str:
         assert self._metadata is not None
@@ -365,7 +388,38 @@ class BackfillOptionsFlow(OptionsFlow):
             "inserts": str(self._plan.inserts),
             "updates": str(self._plan.updates),
             "table": table,
+            "hour_table": self._hour_table(unit),
         }
+
+    def _hour_table(self, unit: str) -> str:
+        """Linear vs. profile weighting per hour-of-day; profile only if available."""
+        assert self._plan is not None
+        gap = self._plan.gap
+        tz = dt_util.get_default_time_zone()
+        columns = {Distribution.LINEAR: hour_shares(gap, tz)}
+        with suppress(BackfillError):
+            columns[Distribution.PROFILE] = hour_shares(
+                gap, tz, self._hour_profile(gap)
+            )
+        peak = max(hour.amount for shares in columns.values() for hour in shares)
+        header = ["Hr", "Time"]
+        for mode in columns:
+            name = mode.value.title()
+            header += [f"{name} share", f"{name} ({unit})", name]
+        lines = [
+            f"| {' | '.join(header)} |",
+            f"|{'---:|' * 2}{'---:|---:|:---|' * len(columns)}",
+        ]
+        for hour, shares in enumerate(zip(*columns.values(), strict=True)):
+            cells = [str(hour), _clock_hour(hour)]
+            for share in shares:
+                cells += [
+                    f"{share.share:.1%}",
+                    _amount(share.amount),
+                    _bar(share.amount, peak),
+                ]
+            lines.append(f"| {' | '.join(cells)} |")
+        return "\n".join(lines)
 
     async def async_step_cancel(
         self, user_input: dict[str, Any] | None = None

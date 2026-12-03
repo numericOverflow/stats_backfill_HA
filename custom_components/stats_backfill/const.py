@@ -33,6 +33,9 @@ MANUAL_ANCHOR_MARGIN: Final = timedelta(days=1)
 DISPLAY_DATETIME_FORMAT: Final = "%Y-%m-%d %H:%M"
 DISPLAY_DATE_FORMAT: Final = "%Y-%m-%d"
 DISPLAY_PRECISION: Final = 3
+DISPLAY_BAR_WIDTH: Final = 10
+# Bar glyphs for 1/8 to 8/8 of one character cell.
+DISPLAY_BAR_BLOCKS: Final = "▏▎▍▌▋▊▉█"
 
 BACKUP_DOMAIN: Final = "backup"
 BACKUP_SERVICE: Final = "create_automatic"

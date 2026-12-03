@@ -37,6 +37,7 @@ from custom_components.stats_backfill.const import (
     CONF_LOOKBACK,
     CONF_MANUAL_END,
     CONF_MANUAL_START,
+    CONF_MIN_PROFILE_DAYS,
     CONF_STATISTIC_ID,
     DOMAIN,
     TITLE,
@@ -228,6 +229,39 @@ async def test_back_returns_to_gap_step(
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "gap"
+
+
+async def test_hour_table_without_profile_baseline(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    result = await _to_preview(hass)
+
+    lines = result["description_placeholders"]["hour_table"].splitlines()
+
+    assert len(lines) == 2 + 24
+    assert "Linear share" in lines[0]
+    assert "Profile" not in lines[0]
+
+
+async def test_hour_table_compares_linear_and_profile(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    await _import(hass, _metadata(ENTITY_STAT), _statistics(_series_start(), HOLE))
+
+    result = await _to_step(
+        hass,
+        ENTITY_STAT,
+        SEARCH_INPUT | {CONF_DETECTION: {CONF_MIN_PROFILE_DAYS: 1}},
+        {CONF_GAP: "0", CONF_DISTRIBUTION: "profile"},
+    )
+
+    assert result["step_id"] == "preview"
+    lines = result["description_placeholders"]["hour_table"].splitlines()
+    assert len(lines) == 2 + 24
+    assert "Linear share" in lines[0]
+    assert "Profile share" in lines[0]
+    assert lines[2].startswith("| 0 | 12 AM | 4.2% |")
+    assert lines[-1].startswith("| 23 | 11 PM |")
 
 
 async def test_statistic_required(recorder_mock: Recorder, hass: HomeAssistant) -> None:

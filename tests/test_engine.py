@@ -16,6 +16,7 @@ from custom_components.stats_backfill.engine import (
     find_gaps,
     fingerprint,
     hour_profile,
+    hour_shares,
     manual_gap,
 )
 
@@ -190,6 +191,32 @@ def test_profile_plan_rejects_zero_profile() -> None:
     with pytest.raises(BackfillError) as err:
         build_plan(rows, gap, UTC, [0.0] * 24)
     assert err.value.reason == "zero_profile"
+
+
+def test_linear_hour_shares_are_even() -> None:
+    rows = drop(hourly([1.0] * 48), 10, 19)
+    gap = find_gaps(rows, PARAMS)[0]
+
+    shares = hour_shares(gap, UTC)
+
+    assert len(shares) == 24
+    assert all(hour.share == pytest.approx(1 / 24) for hour in shares)
+    assert all(hour.amount == pytest.approx(1.0) for hour in shares)
+
+
+def test_profile_hour_shares_match_plan() -> None:
+    rows = drop(hourly(_daytime_only_usage(10)), 24 * 8, 24 * 9 - 1)
+    gap = find_gaps(rows, PARAMS)[0]
+    profile = hour_profile(rows, [gap], UTC, min_days=7)
+
+    shares = hour_shares(gap, UTC, profile)
+    plan = build_plan(rows, gap, UTC, profile)
+
+    assert sum(hour.share for hour in shares) == pytest.approx(1.0)
+    assert shares[2].amount == 0.0
+    sums = {row.start: row.sum for row in plan.rows}
+    noon = BASE + (24 * 8 + 12) * HOUR
+    assert sums[noon] - sums[noon - HOUR] == pytest.approx(shares[12].amount)
 
 
 def test_daily_summary_conserves_total() -> None:

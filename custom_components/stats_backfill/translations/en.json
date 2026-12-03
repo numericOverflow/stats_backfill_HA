@@ -59,7 +59,7 @@
       },
       "preview": {
         "title": "Dry run",
-        "description": "- **Statistic:** `{statistic_id}`\n- **Gap:** {start} → {end} ({dead_hours} h)\n- **Distribution:** {distribution}\n- **Amount spread:** {amount}\n- **Rows:** {inserts} insert, {updates} update\n\n{table}\n\nOnly hourly long-term statistics change. 5-minute statistics and state history do not change.\n\n**There is no undo.** To roll back, restore a backup.",
+        "description": "- **Statistic:** `{statistic_id}`\n- **Gap:** {start} → {end} ({dead_hours} h)\n- **Distribution:** {distribution}\n- **Amount spread:** {amount}\n- **Rows:** {inserts} insert, {updates} update\n\n{table}\n\n**Amount per gap hour, by hour of day**\n\n{hour_table}\n\nOnly hourly long-term statistics change. 5-minute statistics and state history do not change.\n\n**There is no undo.** To roll back, restore a backup.",
         "menu_options": {
           "commit": "Commit",
           "backup_commit": "Create backup, then commit",

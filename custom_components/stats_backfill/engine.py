@@ -86,8 +86,37 @@ class DayChange:
     after: float
 
 
+@dataclass(frozen=True, slots=True)
+class HourShare:
+    """One local hour-of-day: its share of a full day, and what each gap hour gets."""
+
+    share: float
+    amount: float
+
+
 def _hours_between(start: float, end: float) -> int:
     return round((end - start) / HOUR)
+
+
+def _gap_hours(gap: Gap) -> list[float]:
+    """Hour starts after `t0`, up to and including `t1`."""
+    return [
+        gap.t0 + step * HOUR for step in range(1, _hours_between(gap.t0, gap.t1) + 1)
+    ]
+
+
+def _hour_weights(profile: Sequence[float] | None) -> Sequence[float]:
+    return [1.0] * HOURS_PER_DAY if profile is None else profile
+
+
+def _gap_shares(gap: Gap, tz: tzinfo, profile: Sequence[float] | None) -> list[float]:
+    weights = _hour_weights(profile)
+    shares = [
+        weights[datetime.fromtimestamp(hour, tz).hour] for hour in _gap_hours(gap)
+    ]
+    if sum(shares) <= 0:
+        raise BackfillError("zero_profile")
+    return shares
 
 
 def _gap_between(rows: Sequence[Row], first: int, last: int) -> Gap:
@@ -205,16 +234,9 @@ def build_plan(
     if first.last_reset != last.last_reset:
         raise BackfillError("last_reset_changed")
 
-    hours = [
-        gap.t0 + step * HOUR for step in range(1, _hours_between(gap.t0, gap.t1) + 1)
-    ]
-    if profile is None:
-        shares = [1.0] * len(hours)
-    else:
-        shares = [profile[datetime.fromtimestamp(hour, tz).hour] for hour in hours]
+    hours = _gap_hours(gap)
+    shares = _gap_shares(gap, tz, profile)
     total_share = sum(shares)
-    if total_share <= 0:
-        raise BackfillError("zero_profile")
 
     new_rows: list[Row] = []
     cumulative = 0.0
@@ -243,6 +265,16 @@ def build_plan(
     )
 
 
+def hour_shares(
+    gap: Gap, tz: tzinfo, profile: Sequence[float] | None = None
+) -> list[HourShare]:
+    """Return the weighting `build_plan` applies, per local hour-of-day."""
+    weights = _hour_weights(profile)
+    per_weight = gap.delta / sum(_gap_shares(gap, tz, profile))
+    day_weight = sum(weights)
+    return [HourShare(weight / day_weight, weight * per_weight) for weight in weights]
+
+
 def _local_day(timestamp: float, tz: tzinfo) -> date:
     return datetime.fromtimestamp(timestamp, tz).date()
 
@@ -261,12 +293,7 @@ def daily_summary(rows: Sequence[Row], plan: Plan, tz: tzinfo) -> list[DayChange
     before = _daily_usage(rows, tz)
     after = _daily_usage(after_rows, tz)
     gap = plan.gap
-    days = sorted(
-        {
-            _local_day(gap.t0 + step * HOUR, tz)
-            for step in range(1, _hours_between(gap.t0, gap.t1) + 1)
-        }
-    )
+    days = sorted({_local_day(hour, tz) for hour in _gap_hours(gap)})
     return [DayChange(day, before.get(day, 0.0), after.get(day, 0.0)) for day in days]
 
 
