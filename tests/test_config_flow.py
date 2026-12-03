@@ -236,7 +236,7 @@ async def test_hour_table_compares_linear_and_profile(
     note, table = result["description_placeholders"]["hour_table"].split("\n\n")
     lines = table.splitlines()
     assert note == (
-        "**Backfill Method Selected: profile.** Linear shown only for comparison."
+        "**Backfill Method Selected: profile.**  \nLinear shown only for comparison."
     )
     assert len(lines) == 2 + 24
     assert lines[0].index("**✔ Profile share**") < lines[0].index("Linear share")

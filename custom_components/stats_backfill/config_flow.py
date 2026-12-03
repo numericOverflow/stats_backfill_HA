@@ -427,7 +427,8 @@ class BackfillOptionsFlow(OptionsFlow):
         note = f"**Backfill Method Selected: {selected.value}.**"
         compared = [mode.value.title() for mode in columns if mode is not selected]
         if compared:
-            note += f" {', '.join(compared)} shown only for comparison."
+            # Two trailing spaces: Markdown hard line break.
+            note += f"  \n{', '.join(compared)} shown only for comparison."
         header = ["Hr", "Time"]
         for mode in columns:
             name = mode.value.title()

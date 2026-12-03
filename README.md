@@ -4,11 +4,28 @@ A Home Assistant custom integration with a wizard that spreads an outage lump in
 
 It uses only the public recorder statistics API. It does not use SQL and does not edit `.storage`.
 
+![Hourly statistics before and after a backfill: the outage lump is spread over the missing hours](docs/images/00_animated_stats_fix.gif)
+
 ## What it changes
 
 - Changes: hourly long-term statistics (`sum` and `state`) for the hours between the last good row and the first row after the outage. Missing hours are inserted. Flat hours are updated.
 - Does not change: rows before or after the gap, 5-minute short-term statistics, or state history.
 - **There is no undo.** Use **Create backup, then commit** if you want a rollback point.
+## What it won't change
+
+The raw sensor data still shows the outage, as `unavailable` or as a flat line followed by a jump:
+
+- State history: history graphs within the recorder retention period, and the logbook.
+- 5-minute short-term statistics, for example a statistics graph with a 5-minute period.
+
+This is expected. The raw data records what the sensor reported; the long-term statistics record where the usage belongs.
+## Where the fix shows
+
+Only the hourly long-term statistics are repaired. Views built on them show the filled hours:
+
+- Energy dashboard.
+- Statistics graph and statistic cards with an hourly or longer period.
+- History graphs for time ranges older than the recorder keeps raw states.
 
 ## Install
 
@@ -91,3 +108,9 @@ Two outage types are found:
 ## Remove
 
 Settings → Devices & services → Statistics Backfill → Delete. Then remove it in HACS. Statistics already written stay as they are.
+
+## Screenshots
+
+![Pick the gaps you want to backfill](docs/images/pick_gaps.gif)
+
+![Example dry run of backfill](docs/images/dry_run.gif)
