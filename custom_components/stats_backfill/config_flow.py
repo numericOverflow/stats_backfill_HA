@@ -32,6 +32,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 import probatio
 
+from .backfill import detection_params, profile_for
 from .const import (
     BACKUP_DOMAIN,
     BACKUP_SERVICE,
@@ -75,11 +76,11 @@ from .engine import (
     daily_summary,
     find_gaps,
     fingerprint,
-    hour_profile,
     hour_shares,
     manual_gap,
+    verify_plans,
 )
-from .recorder_io import async_apply_plan, async_fetch_rows, async_get_metadata
+from .recorder_io import async_apply_plans, async_fetch_rows, async_get_sum_metadata
 
 STEP_GAP = "gap"
 MENU_COMMIT = "commit"
@@ -146,6 +147,10 @@ def _local_text(timestamp: float) -> str:
     )
 
 
+def _gap_span(gap: Gap) -> str:
+    return f"{_local_text(gap.t0 + HOUR)} → {_local_text(gap.t1)}"
+
+
 def _amount(value: float) -> str:
     return f"{value:,.{DISPLAY_PRECISION}f}"
 
@@ -180,7 +185,7 @@ def _manual_window(user_input: dict[str, Any]) -> tuple[datetime, datetime] | No
 
 
 class BackfillOptionsFlow(OptionsFlow):
-    """Wizard: pick statistic, search window, gap, preview, then commit or cancel."""
+    """Wizard: pick statistic, search window, gaps, preview, then commit or cancel."""
 
     def __init__(self) -> None:
         """Initialize wizard state."""
@@ -191,8 +196,9 @@ class BackfillOptionsFlow(OptionsFlow):
         self._min_profile_days = DEFAULT_MIN_PROFILE_DAYS
         self._rows: list[Row] = []
         self._gaps: list[Gap] = []
-        self._distribution = Distribution.LINEAR
-        self._plan: Plan | None = None
+        self._distribution = Distribution.PROFILE
+        self._plans: list[Plan] = []
+        self._span = (0.0, 0.0)
         self._fingerprint = ""
         self._backup_task: asyncio.Task[Any] | None = None
 
@@ -204,15 +210,13 @@ class BackfillOptionsFlow(OptionsFlow):
         if user_input is not None and not user_input.get(CONF_STATISTIC_ID):
             errors[CONF_STATISTIC_ID] = "statistic_required"
         elif user_input is not None:
-            metadata = await async_get_metadata(
-                self.hass, user_input[CONF_STATISTIC_ID]
-            )
-            if metadata is None:
-                errors[CONF_STATISTIC_ID] = "statistic_not_found"
-            elif not metadata["has_sum"]:
-                errors[CONF_STATISTIC_ID] = "not_sum_statistic"
+            try:
+                self._metadata = await async_get_sum_metadata(
+                    self.hass, user_input[CONF_STATISTIC_ID]
+                )
+            except BackfillError as err:
+                errors[CONF_STATISTIC_ID] = err.reason
             else:
-                self._metadata = metadata
                 return await self.async_step_search()
         return self.async_show_form(
             step_id="init",
@@ -249,12 +253,7 @@ class BackfillOptionsFlow(OptionsFlow):
     async def _async_load_gaps(self, user_input: dict[str, Any]) -> None:
         assert self._metadata is not None
         detection = user_input[CONF_DETECTION]
-        self._params = DetectionParams(
-            min_gap_hours=int(detection[CONF_MIN_GAP_HOURS]),
-            min_flat_hours=int(detection[CONF_MIN_FLAT_HOURS]),
-            spike_factor=float(detection[CONF_SPIKE_FACTOR]),
-            flat_epsilon=float(detection[CONF_FLAT_EPSILON]),
-        )
+        self._params = detection_params(detection)
         self._min_profile_days = int(detection[CONF_MIN_PROFILE_DAYS])
 
         end = dt_util.utcnow()
@@ -278,24 +277,29 @@ class BackfillOptionsFlow(OptionsFlow):
     async def async_step_gap(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick one gap and a distribution mode."""
+        """Pick the gaps to fill and a distribution mode."""
         errors: dict[str, str] = {}
         if user_input is not None:
             self._gap_input = user_input
-            gap = self._gaps[int(user_input[CONF_GAP])]
+            indices = sorted(int(index) for index in user_input[CONF_GAP])
+            gaps = [self._gaps[index] for index in indices]
             distribution = Distribution(user_input[CONF_DISTRIBUTION])
-            try:
-                self._plan = self._build_plan(gap, distribution)
-            except BackfillError as err:
-                errors["base"] = err.reason
+            if not gaps:
+                errors[CONF_GAP] = "gap_required"
             else:
-                self._distribution = distribution
-                self._fingerprint = fingerprint(self._rows, gap.t0, gap.t1)
-                return await self.async_step_preview()
+                try:
+                    self._plans = self._build_plans(gaps, distribution)
+                except BackfillError as err:
+                    errors["base"] = err.reason
+                else:
+                    self._distribution = distribution
+                    self._span = (gaps[0].t0, gaps[-1].t1)
+                    self._fingerprint = fingerprint(self._rows, *self._span)
+                    return await self.async_step_preview()
 
         schema = probatio.Schema(
             {
-                probatio.Required(CONF_GAP, default="0"): SelectSelector(
+                probatio.Required(CONF_GAP): SelectSelector(
                     SelectSelectorConfig(
                         options=[
                             SelectOptionDict(
@@ -303,6 +307,7 @@ class BackfillOptionsFlow(OptionsFlow):
                             )
                             for index, gap in enumerate(self._gaps)
                         ],
+                        multiple=True,
                         mode=SelectSelectorMode.LIST,
                     )
                 ),
@@ -317,37 +322,37 @@ class BackfillOptionsFlow(OptionsFlow):
                 ),
             }
         )
+        # Suggested, not default: an empty selection must not silently become "all".
+        suggested = self._gap_input or {
+            CONF_GAP: [str(index) for index in range(len(self._gaps))]
+        }
         return self.async_show_form(
             step_id=STEP_GAP,
-            data_schema=self.add_suggested_values_to_schema(schema, self._gap_input),
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
             description_placeholders={"count": str(len(self._gaps))},
         )
 
     def _profile_for(
-        self, gap: Gap, distribution: Distribution
+        self, gaps: list[Gap], distribution: Distribution
     ) -> tuple[float, ...] | None:
-        """Hour-of-day weights for `distribution`; None means linear."""
-        if distribution is Distribution.LINEAR:
-            return None
         assert self._params is not None
-        exclude = [*find_gaps(self._rows, self._params), gap]
-        return hour_profile(
-            self._rows,
-            exclude,
-            dt_util.get_default_time_zone(),
-            self._min_profile_days,
+        return profile_for(
+            self._rows, gaps, self._params, self._min_profile_days, distribution
         )
 
-    def _build_plan(self, gap: Gap, distribution: Distribution) -> Plan:
-        profile = self._profile_for(gap, distribution)
-        return build_plan(self._rows, gap, dt_util.get_default_time_zone(), profile)
+    def _build_plans(self, gaps: list[Gap], distribution: Distribution) -> list[Plan]:
+        tz = dt_util.get_default_time_zone()
+        profile = self._profile_for(gaps, distribution)
+        plans = [build_plan(self._rows, gap, tz, profile) for gap in gaps]
+        verify_plans(self._rows, plans)
+        return plans
 
     def _gap_label(self, gap: Gap) -> str:
         assert self._metadata is not None
         unit = self._metadata["unit_of_measurement"] or ""
         return (
-            f"{_local_text(gap.t0 + HOUR)} → {_local_text(gap.t1)} · "
+            f"{_gap_span(gap)} · "
             f"{gap.dead_hours} h "
             f"({gap.missing_hours} missing, {gap.flat_hours} flat) · "
             f"{_amount(gap.delta)} {unit}"
@@ -369,10 +374,21 @@ class BackfillOptionsFlow(OptionsFlow):
 
     def _preview_placeholders(self) -> dict[str, str]:
         assert self._metadata is not None
-        assert self._plan is not None
         unit = self._metadata["unit_of_measurement"] or ""
-        gap = self._plan.gap
-        days = daily_summary(self._rows, self._plan, dt_util.get_default_time_zone())
+        gaps = [plan.gap for plan in self._plans]
+        days = daily_summary(self._rows, self._plans, dt_util.get_default_time_zone())
+        gap_table = "\n".join(
+            [
+                f"| Gap | Hours | Amount ({unit}) | Insert | Update |",
+                "|---|---:|---:|---:|---:|",
+                *(
+                    f"| {_gap_span(plan.gap)} | {plan.gap.dead_hours}"
+                    f" | {_amount(plan.gap.delta)}"
+                    f" | {plan.inserts} | {plan.updates} |"
+                    for plan in self._plans
+                ),
+            ]
+        )
         table = "\n".join(
             [
                 f"| Date | Current ({unit}) | After ({unit}) | Δ |",
@@ -386,29 +402,27 @@ class BackfillOptionsFlow(OptionsFlow):
         )
         return {
             "statistic_id": self._metadata["statistic_id"],
-            "start": _local_text(gap.t0 + HOUR),
-            "end": _local_text(gap.t1),
-            "dead_hours": str(gap.dead_hours),
+            "gap_count": str(len(gaps)),
+            "dead_hours": str(sum(gap.dead_hours for gap in gaps)),
             "distribution": self._distribution.value,
-            "amount": f"{_amount(gap.delta)} {unit}",
-            "inserts": str(self._plan.inserts),
-            "updates": str(self._plan.updates),
+            "amount": f"{_amount(sum(gap.delta for gap in gaps))} {unit}",
+            "inserts": str(sum(plan.inserts for plan in self._plans)),
+            "updates": str(sum(plan.updates for plan in self._plans)),
+            "gap_table": gap_table,
             "table": table,
-            "hour_table": self._hour_table(unit),
+            "hour_table": self._hour_table(gaps, unit),
         }
 
-    def _hour_table(self, unit: str) -> str:
+    def _hour_table(self, gaps: list[Gap], unit: str) -> str:
         """Selected mode first and highlighted; others shown for comparison."""
-        assert self._plan is not None
-        gap = self._plan.gap
         tz = dt_util.get_default_time_zone()
         selected = self._distribution
-        columns = {selected: hour_shares(gap, tz, self._profile_for(gap, selected))}
+        columns = {selected: hour_shares(gaps, tz, self._profile_for(gaps, selected))}
         for mode in Distribution:
             if mode is selected:
                 continue
             with suppress(BackfillError):
-                columns[mode] = hour_shares(gap, tz, self._profile_for(gap, mode))
+                columns[mode] = hour_shares(gaps, tz, self._profile_for(gaps, mode))
         peak = max(hour.amount for shares in columns.values() for hour in shares)
         note = f"**Backfill Method Selected: {selected.value}.**"
         compared = [mode.value.title() for mode in columns if mode is not selected]
@@ -420,11 +434,15 @@ class BackfillOptionsFlow(OptionsFlow):
             if mode is selected:
                 header += [
                     f"**✔ {name} share**",
-                    f"**✔ {name} ({unit})**",
+                    f"**✔ {name} added ({unit})**",
                     f"**✔ {name} (Selected)**",
                 ]
             else:
-                header += [f"{name} share", f"{name} ({unit})", f"{name} (Compare)"]
+                header += [
+                    f"{name} share",
+                    f"{name} added ({unit})",
+                    f"{name} (Compare)",
+                ]
         lines = [
             f"| {' | '.join(header)} |",
             f"|{'---:|' * 2}{'---:|---:|:---|' * len(columns)}",
@@ -478,18 +496,17 @@ class BackfillOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Verify the rows did not change since the preview, then write."""
         assert self._metadata is not None
-        assert self._plan is not None
-        gap = self._plan.gap
+        start, end = self._span
         current = await async_fetch_rows(
             self.hass,
             self._metadata,
-            dt_util.utc_from_timestamp(gap.t0),
-            dt_util.utc_from_timestamp(gap.t1 + HOUR),
+            dt_util.utc_from_timestamp(start),
+            dt_util.utc_from_timestamp(end + HOUR),
         )
-        if fingerprint(current, gap.t0, gap.t1) != self._fingerprint:
+        if fingerprint(current, start, end) != self._fingerprint:
             return self.async_abort(reason="data_changed")
         try:
-            await async_apply_plan(self.hass, self._metadata, self._plan)
+            await async_apply_plans(self.hass, self._metadata, self._plans)
         except HomeAssistantError as err:
             return self.async_abort(
                 reason="import_failed", description_placeholders={"error": str(err)}
@@ -498,7 +515,7 @@ class BackfillOptionsFlow(OptionsFlow):
             reason="committed",
             description_placeholders={
                 "statistic_id": self._metadata["statistic_id"],
-                "rows": str(len(self._plan.rows)),
+                "rows": str(sum(len(plan.rows) for plan in self._plans)),
             },
         )
 

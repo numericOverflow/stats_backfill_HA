@@ -1,0 +1,79 @@
+fill_gaps:
+  fields:
+    statistic_id:
+      required: true
+      selector:
+        statistic:
+    lookback:
+      default:
+        days: 30
+      selector:
+        duration:
+          enable_day: true
+    distribution:
+      default: profile
+      selector:
+        select:
+          translation_key: distribution
+          options:
+            - profile
+            - linear
+    fallback_to_linear:
+      default: true
+      selector:
+        boolean:
+    settle_time:
+      default:
+        hours: 2
+      selector:
+        duration:
+          enable_day: true
+    dry_run:
+      default: true
+      selector:
+        boolean:
+    backup:
+      default: false
+      selector:
+        boolean:
+    detection:
+      collapsed: true
+      fields:
+        min_gap_hours:
+          default: 3
+          selector:
+            number:
+              min: 1
+              step: 1
+              mode: box
+              unit_of_measurement: h
+        min_flat_hours:
+          default: 12
+          selector:
+            number:
+              min: 1
+              step: 1
+              mode: box
+              unit_of_measurement: h
+        spike_factor:
+          default: 5
+          selector:
+            number:
+              min: 1
+              step: any
+              mode: box
+        flat_epsilon:
+          default: 0
+          selector:
+            number:
+              min: 0
+              step: any
+              mode: box
+        min_profile_days:
+          default: 7
+          selector:
+            number:
+              min: 1
+              step: 1
+              mode: box
+              unit_of_measurement: d

@@ -1,0 +1,7 @@
+{
+  "services": {
+    "fill_gaps": {
+      "service": "mdi:chart-timeline-variant-shimmer"
+    }
+  }
+}

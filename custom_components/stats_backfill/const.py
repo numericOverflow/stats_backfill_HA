@@ -18,6 +18,12 @@ CONF_FLAT_EPSILON: Final = "flat_epsilon"
 CONF_MIN_PROFILE_DAYS: Final = "min_profile_days"
 CONF_GAP: Final = "gap"
 CONF_DISTRIBUTION: Final = "distribution"
+CONF_FALLBACK_TO_LINEAR: Final = "fallback_to_linear"
+CONF_SETTLE_TIME: Final = "settle_time"
+CONF_DRY_RUN: Final = "dry_run"
+CONF_BACKUP: Final = "backup"
+
+SERVICE_FILL_GAPS: Final = "fill_gaps"
 
 DEFAULT_LOOKBACK: Final = {"days": 30}
 DEFAULT_MIN_GAP_HOURS: Final = 3
@@ -26,6 +32,8 @@ DEFAULT_MIN_FLAT_HOURS: Final = 12
 DEFAULT_SPIKE_FACTOR: Final = 5.0
 DEFAULT_FLAT_EPSILON: Final = 0.0
 DEFAULT_MIN_PROFILE_DAYS: Final = 7
+# Gaps that ended more recently than this are left alone; the meter may still catch up.
+DEFAULT_SETTLE_TIME: Final = timedelta(hours=2)
 
 # Extra history fetched before a manual window so an anchor row exists.
 MANUAL_ANCHOR_MARGIN: Final = timedelta(days=1)

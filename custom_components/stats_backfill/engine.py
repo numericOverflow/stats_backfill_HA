@@ -10,9 +10,13 @@ from datetime import date, datetime, tzinfo
 from enum import StrEnum
 import hashlib
 from itertools import pairwise
+import math
 
 HOUR = 3600
 HOURS_PER_DAY = 24
+# Float tolerance for the pre-write checks in `verify_plans`.
+VERIFY_REL_TOL = 1e-9
+VERIFY_ABS_TOL = 1e-9
 
 
 class Distribution(StrEnum):
@@ -266,13 +270,62 @@ def build_plan(
 
 
 def hour_shares(
-    gap: Gap, tz: tzinfo, profile: Sequence[float] | None = None
+    gaps: Sequence[Gap], tz: tzinfo, profile: Sequence[float] | None = None
 ) -> list[HourShare]:
-    """Return the weighting `build_plan` applies, per local hour-of-day."""
+    """Return each local hour-of-day's weight and the usage it gets across `gaps`."""
     weights = _hour_weights(profile)
-    per_weight = gap.delta / sum(_gap_shares(gap, tz, profile))
+    amounts = [0.0] * HOURS_PER_DAY
+    for gap in gaps:
+        shares = _gap_shares(gap, tz, profile)
+        scale = gap.delta / sum(shares)
+        for hour, share in zip(_gap_hours(gap), shares, strict=True):
+            amounts[datetime.fromtimestamp(hour, tz).hour] += share * scale
     day_weight = sum(weights)
-    return [HourShare(weight / day_weight, weight * per_weight) for weight in weights]
+    return [
+        HourShare(weight / day_weight, amount)
+        for weight, amount in zip(weights, amounts, strict=True)
+    ]
+
+
+def merge_plans(rows: Sequence[Row], plans: Iterable[Plan]) -> list[Row]:
+    """Return `rows` with every plan row applied, sorted by start."""
+    merged = {row.start: row for row in rows}
+    for plan in plans:
+        merged |= {row.start: row for row in plan.rows}
+    return sorted(merged.values(), key=lambda row: row.start)
+
+
+def _close(a: float, b: float) -> bool:
+    return math.isclose(a, b, rel_tol=VERIFY_REL_TOL, abs_tol=VERIFY_ABS_TOL)
+
+
+def _non_decreasing(values: Sequence[float]) -> bool:
+    return all(b >= a or _close(a, b) for a, b in pairwise(values))
+
+
+def _plan_ok(plan: Plan, by_start: dict[float, Row]) -> bool:
+    gap = plan.gap
+    series = [by_start[gap.t0], *plan.rows, by_start[gap.t1]]
+    states = [row.state for row in series if row.state is not None]
+    return (
+        all(gap.t0 < row.start < gap.t1 for row in plan.rows)
+        and _non_decreasing([row.sum for row in series])
+        and _non_decreasing(states)
+        and _close(series[-1].sum - series[0].sum, gap.delta)
+    )
+
+
+def verify_plans(rows: Sequence[Row], plans: Sequence[Plan]) -> None:
+    """Raise unless plans are disjoint, never decrease, and conserve total usage."""
+    by_start = {row.start: row for row in rows}
+    ordered = sorted(plans, key=lambda plan: plan.gap.t0)
+    after = merge_plans(rows, ordered)
+    if not (
+        all(prev.gap.t1 <= cur.gap.t0 for prev, cur in pairwise(ordered))
+        and all(_plan_ok(plan, by_start) for plan in ordered)
+        and _close(after[-1].sum - after[0].sum, rows[-1].sum - rows[0].sum)
+    ):
+        raise BackfillError("verification_failed")
 
 
 def _local_day(timestamp: float, tz: tzinfo) -> date:
@@ -286,14 +339,15 @@ def _daily_usage(rows: Sequence[Row], tz: tzinfo) -> dict[date, float]:
     return usage
 
 
-def daily_summary(rows: Sequence[Row], plan: Plan, tz: tzinfo) -> list[DayChange]:
-    """Return per-day usage before and after the plan for every touched day."""
-    merged = {row.start: row for row in rows} | {row.start: row for row in plan.rows}
-    after_rows = sorted(merged.values(), key=lambda row: row.start)
+def daily_summary(
+    rows: Sequence[Row], plans: Sequence[Plan], tz: tzinfo
+) -> list[DayChange]:
+    """Return per-day usage before and after the plans for every touched day."""
     before = _daily_usage(rows, tz)
-    after = _daily_usage(after_rows, tz)
-    gap = plan.gap
-    days = sorted({_local_day(hour, tz) for hour in _gap_hours(gap)})
+    after = _daily_usage(merge_plans(rows, plans), tz)
+    days = sorted(
+        {_local_day(hour, tz) for plan in plans for hour in _gap_hours(plan.gap)}
+    )
     return [DayChange(day, before.get(day, 0.0), after.get(day, 0.0)) for day in days]
 
 

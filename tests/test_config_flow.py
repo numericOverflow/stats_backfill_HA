@@ -1,29 +1,17 @@
 """Tests for the Statistics Backfill config flow and wizard."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 
 from homeassistant.components.recorder import Recorder
-from homeassistant.components.recorder.models import (
-    StatisticData,
-    StatisticMeanType,
-    StatisticMetaData,
-)
-from homeassistant.components.recorder.statistics import (
-    async_add_external_statistics,
-    async_import_statistics,
-    statistics_during_period,
-)
 from homeassistant.config_entries import SOURCE_USER
-from homeassistant.const import UnitOfVolume
-from homeassistant.core import HomeAssistant, ServiceCall, valid_entity_id
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.recorder import get_instance
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import get_schema_suggested_value
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
@@ -45,13 +33,24 @@ from custom_components.stats_backfill.const import (
 from custom_components.stats_backfill.engine import Row
 from custom_components.stats_backfill.recorder_io import _to_statistic_data
 
-ENTITY_STAT = "sensor.water"
-EXTERNAL_STAT = "test:water"
-INITIAL = 100.0
-SERIES_HOURS = 72
-HOLE = range(30, 40)
+from .common import (
+    ENTITY_STAT,
+    EXTERNAL_STAT,
+    HOLE,
+    INITIAL,
+    SECOND_HOLE,
+    SERIES_HOURS,
+    _import,
+    _metadata,
+    _series_start,
+    _setup_entry,
+    _statistics,
+    _sums,
+)
+
 SEARCH_INPUT = {CONF_LOOKBACK: {"days": 30}, CONF_DETECTION: {}}
-LINEAR_INPUT = {CONF_GAP: "0", CONF_DISTRIBUTION: "linear"}
+LINEAR_INPUT = {CONF_GAP: ["0"], CONF_DISTRIBUTION: "linear"}
+PROFILE_INPUT = {CONF_GAP: ["0"], CONF_DISTRIBUTION: "profile"}
 
 
 @pytest.fixture(autouse=True)
@@ -59,71 +58,6 @@ def auto_enable_custom_integrations(
     recorder_mock: Recorder, enable_custom_integrations: None
 ) -> None:
     """Start the recorder before hass, then enable custom_components."""
-
-
-def _metadata(statistic_id: str, has_sum: bool = True) -> StatisticMetaData:
-    return {
-        "mean_type": StatisticMeanType.NONE
-        if has_sum
-        else StatisticMeanType.ARITHMETIC,
-        "has_sum": has_sum,
-        "name": None,
-        "source": "recorder" if valid_entity_id(statistic_id) else "test",
-        "statistic_id": statistic_id,
-        "unit_class": "volume",
-        "unit_of_measurement": UnitOfVolume.CUBIC_METERS,
-    }
-
-
-def _series_start() -> datetime:
-    return dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(
-        days=4
-    )
-
-
-def _statistics(start: datetime, skip: range) -> list[StatisticData]:
-    """Usage 1 per hour; hours in `skip` have no row."""
-    return [
-        {
-            "start": start + timedelta(hours=hour),
-            "sum": INITIAL + hour + 1,
-            "state": INITIAL + hour + 1,
-        }
-        for hour in range(SERIES_HOURS)
-        if hour not in skip
-    ]
-
-
-async def _import(
-    hass: HomeAssistant, metadata: StatisticMetaData, stats: list[StatisticData]
-) -> None:
-    if valid_entity_id(metadata["statistic_id"]):
-        async_import_statistics(hass, metadata, stats)
-    else:
-        async_add_external_statistics(hass, metadata, stats)
-    await async_wait_recording_done(hass)
-
-
-async def _sums(hass: HomeAssistant, statistic_id: str, start: datetime) -> list[float]:
-    result = await get_instance(hass).async_add_executor_job(
-        statistics_during_period,
-        hass,
-        start,
-        None,
-        {statistic_id},
-        "hour",
-        None,
-        {"sum"},
-    )
-    return [row["sum"] for row in result[statistic_id]]
-
-
-async def _setup_entry(hass: HomeAssistant) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, title=TITLE)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-    return entry
 
 
 async def _to_step(
@@ -194,6 +128,46 @@ async def test_commit_fills_hole(
     )
 
 
+async def test_commit_fills_all_selected_gaps(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    start = _series_start()
+    await _import(
+        hass, _metadata(ENTITY_STAT), _statistics(start, {*HOLE, *SECOND_HOLE})
+    )
+    result = await _to_step(hass, ENTITY_STAT, SEARCH_INPUT)
+    suggested = get_schema_suggested_value(result["data_schema"].schema, CONF_GAP)
+    assert suggested == ["0", "1"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], LINEAR_INPUT | {CONF_GAP: ["1", "0"]}
+    )
+    placeholders = result["description_placeholders"]
+    assert placeholders["gap_count"] == "2"
+    assert placeholders["inserts"] == str(len(HOLE) + len(SECOND_HOLE))
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "commit"}
+    )
+
+    assert result["reason"] == "committed"
+    await async_wait_recording_done(hass)
+    assert await _sums(hass, ENTITY_STAT, start) == pytest.approx(
+        [INITIAL + hour + 1 for hour in range(SERIES_HOURS)]
+    )
+
+
+async def test_gap_required(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    await _import(hass, _metadata(ENTITY_STAT), _statistics(_series_start(), HOLE))
+
+    result = await _to_step(
+        hass, ENTITY_STAT, SEARCH_INPUT, LINEAR_INPUT | {CONF_GAP: []}
+    )
+
+    assert result["step_id"] == "gap"
+    assert result["errors"] == {CONF_GAP: "gap_required"}
+    assert get_schema_suggested_value(result["data_schema"].schema, CONF_GAP) == []
+
+
 async def test_statistic_data_keeps_last_reset(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
@@ -255,7 +229,7 @@ async def test_hour_table_compares_linear_and_profile(
         hass,
         ENTITY_STAT,
         SEARCH_INPUT | {CONF_DETECTION: {CONF_MIN_PROFILE_DAYS: 1}},
-        {CONF_GAP: "0", CONF_DISTRIBUTION: "profile"},
+        PROFILE_INPUT,
     )
 
     assert result["step_id"] == "preview"
@@ -368,12 +342,7 @@ async def test_profile_needs_baseline(
 ) -> None:
     await _import(hass, _metadata(ENTITY_STAT), _statistics(_series_start(), HOLE))
 
-    result = await _to_step(
-        hass,
-        ENTITY_STAT,
-        SEARCH_INPUT,
-        {CONF_GAP: "0", CONF_DISTRIBUTION: "profile"},
-    )
+    result = await _to_step(hass, ENTITY_STAT, SEARCH_INPUT, PROFILE_INPUT)
 
     assert result["step_id"] == "gap"
     assert result["errors"] == {"base": "baseline_too_thin"}
@@ -408,7 +377,7 @@ async def test_import_failed(recorder_mock: Recorder, hass: HomeAssistant) -> No
     result = await _to_preview(hass)
 
     with patch(
-        "custom_components.stats_backfill.config_flow.async_apply_plan",
+        "custom_components.stats_backfill.config_flow.async_apply_plans",
         side_effect=HomeAssistantError("boom"),
     ):
         result = await hass.config_entries.options.async_configure(

@@ -1,5 +1,6 @@
 """Recorder access. DB reads run in the recorder executor; writes use the import API."""
 
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 
@@ -14,7 +15,7 @@ from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.util import dt as dt_util
 
-from .engine import Plan, Row
+from .engine import BackfillError, Plan, Row
 
 
 async def async_get_metadata(
@@ -27,6 +28,18 @@ async def async_get_metadata(
     if statistic_id not in result:
         return None
     return result[statistic_id][1]
+
+
+async def async_get_sum_metadata(
+    hass: HomeAssistant, statistic_id: str
+) -> StatisticMetaData:
+    """Return metadata for a cumulative statistic; raise if missing or not a sum."""
+    metadata = await async_get_metadata(hass, statistic_id)
+    if metadata is None:
+        raise BackfillError("statistic_not_found")
+    if not metadata["has_sum"]:
+        raise BackfillError("not_sum_statistic")
+    return metadata
 
 
 async def async_fetch_rows(
@@ -76,10 +89,10 @@ def _to_statistic_data(row: Row) -> StatisticData:
     return data
 
 
-async def async_apply_plan(
-    hass: HomeAssistant, metadata: StatisticMetaData, plan: Plan
+async def async_apply_plans(
+    hass: HomeAssistant, metadata: StatisticMetaData, plans: Sequence[Plan]
 ) -> None:
-    """Queue the upsert in the recorder, then wait for its pending work."""
+    """Queue one upsert for all plans in the recorder, then wait for it."""
     import_metadata: StatisticMetaData = {
         "mean_type": metadata["mean_type"],
         "has_sum": metadata["has_sum"],
@@ -89,7 +102,7 @@ async def async_apply_plan(
         "unit_class": metadata["unit_class"],
         "unit_of_measurement": metadata["unit_of_measurement"],
     }
-    statistics = [_to_statistic_data(row) for row in plan.rows]
+    statistics = [_to_statistic_data(row) for plan in plans for row in plan.rows]
     if valid_entity_id(metadata["statistic_id"]):
         async_import_statistics(hass, import_metadata, statistics)
     else:

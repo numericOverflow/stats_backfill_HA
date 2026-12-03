@@ -24,12 +24,49 @@ Settings → Devices & services → Statistics Backfill → **Configure**.
 
 1. **Pick a statistic.** It must have a sum (a `total` or `total_increasing` sensor, or an external statistic with a sum).
 2. **Search window.** Set the look-back. Or set a manual gap start and end to skip detection.
-3. **Pick a gap and distribution.**
-   - **Linear**: the lump is spread evenly over the gap hours.
-   - **Profile**: the lump follows your mean usage per hour of the day, from normal hours in the look-back window.
-4. **Dry run.** Shows daily totals now and after the change. Then choose **Commit**, **Create backup, then commit**, **Back**, or **Cancel**.
+3. **Pick gaps and distribution.** All detected gaps are selected. Clear any you want to skip.
+   - **Profile** (default): each lump follows your mean usage per hour of the day, from normal hours in the look-back window.
+   - **Linear**: each lump is spread evenly over its gap hours.
+4. **Dry run.** Shows each gap, daily totals now and after the change, and the usage added per hour of day. Then choose **Commit**, **Create backup, then commit**, **Back**, or **Cancel**.
 
-Before writing, the wizard reads the rows again. If they changed after the dry run, it stops and writes nothing.
+Before the dry run, every plan is checked: gaps do not overlap, values never go down, and each gap's added usage equals its lump. Before writing, the wizard reads the rows again. If they changed after the dry run, it stops and writes nothing.
+
+## Automation via Action: `stats_backfill.fill_gaps`
+
+Runs the same detection, plan, and check without the wizard, so an automation can clean up gaps on a schedule. It writes nothing unless `dry_run` is `false`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `statistic_id` | (required) | The cumulative statistic to repair. |
+| `lookback` | 30 days | How far back from now to search for gaps. |
+| `distribution` | `profile` | `profile` or `linear`. |
+| `fallback_to_linear` | `true` | Use linear when there is not enough normal data for profile mode. If `false`, the action fails. |
+| `settle_time` | 2 hours | Gaps that ended less than this long ago are left alone. |
+| `dry_run` | `true` | Only report what would change. |
+| `backup` | `false` | Create a backup before writing. |
+| Detection settings | See below | Same as the wizard. |
+
+A gap that cannot be filled (for example a meter reset) is skipped and listed in the response. If the safety check fails, nothing is written. A filled gap is not detected again, so it is safe to run the action repeatedly.
+
+The response contains `filled`, `skipped`, `unsettled`, `amount`, and `rows_written`.
+
+```yaml
+triggers:
+  - trigger: time
+    at: "03:30:00"
+actions:
+  - action: stats_backfill.fill_gaps
+    data:
+      statistic_id: sensor.water_meter_reading
+      lookback:
+        days: 3
+      dry_run: false
+    response_variable: backfill
+  - action: logbook.log
+    data:
+      name: Statistics Backfill
+      message: "{{ backfill.filled | count }} gap(s) filled, {{ backfill.rows_written }} rows written"
+```
 
 ## Detection settings
 
@@ -48,7 +85,6 @@ Two outage types are found:
 
 ## Limits
 
-- One gap per commit.
 - Gaps where the meter value goes down (reset) or `last_reset` changes are refused.
 - External statistics can be overwritten later by the integration that owns them.
 
