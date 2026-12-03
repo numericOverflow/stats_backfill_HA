@@ -307,7 +307,7 @@ class BackfillOptionsFlow(OptionsFlow):
                     )
                 ),
                 probatio.Required(
-                    CONF_DISTRIBUTION, default=Distribution.LINEAR.value
+                    CONF_DISTRIBUTION, default=Distribution.PROFILE.value
                 ): SelectSelector(
                     SelectSelectorConfig(
                         options=[mode.value for mode in Distribution],

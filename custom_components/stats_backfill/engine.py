@@ -18,8 +18,8 @@ HOURS_PER_DAY = 24
 class Distribution(StrEnum):
     """How a lumped amount is spread over the gap hours."""
 
-    LINEAR = "linear"
     PROFILE = "profile"
+    LINEAR = "linear"
 
 
 class BackfillError(Exception):
