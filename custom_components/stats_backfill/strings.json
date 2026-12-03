@@ -72,6 +72,7 @@
       "backup": "Creating a backup with your automatic backup settings. Make sure they include the database. Nothing is written until the backup is complete."
     },
     "error": {
+      "statistic_required": "Select a statistic.",
       "statistic_not_found": "No statistics exist for this ID.",
       "not_sum_statistic": "This statistic has no sum. Only cumulative (total) statistics are supported.",
       "manual_incomplete": "Fill in both manual fields, or leave both empty.",

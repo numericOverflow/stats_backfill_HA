@@ -230,6 +230,16 @@ async def test_back_returns_to_gap_step(
     assert result["step_id"] == "gap"
 
 
+async def test_statistic_required(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+
+    assert result["step_id"] == "init"
+    assert result["errors"] == {CONF_STATISTIC_ID: "statistic_required"}
+
+
 async def test_unknown_statistic(recorder_mock: Recorder, hass: HomeAssistant) -> None:
     result = await _to_step(hass, "sensor.missing")
 

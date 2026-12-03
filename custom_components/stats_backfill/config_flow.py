@@ -89,7 +89,8 @@ HOURS_SELECTOR = NumberSelector(
 )
 
 STATISTIC_SCHEMA = probatio.Schema(
-    {probatio.Required(CONF_STATISTIC_ID): StatisticSelector()}
+    # Optional: frontend throws on initial data for a Required statistic selector.
+    {probatio.Optional(CONF_STATISTIC_ID): StatisticSelector()}
 )
 
 DETECTION_SCHEMA = probatio.Schema(
@@ -181,7 +182,9 @@ class BackfillOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Pick the statistic to repair."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and not user_input.get(CONF_STATISTIC_ID):
+            errors[CONF_STATISTIC_ID] = "statistic_required"
+        elif user_input is not None:
             metadata = await async_get_metadata(
                 self.hass, user_input[CONF_STATISTIC_ID]
             )
