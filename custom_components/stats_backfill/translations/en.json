@@ -1,0 +1,105 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Statistics Backfill",
+        "description": "Adds a wizard that spreads outage lumps in cumulative statistics. After setup, open it with **Configure** on this integration."
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Pick a statistic",
+        "description": "Select the cumulative statistic (for example a water or gas meter total) that has an outage lump.",
+        "data": {
+          "statistic_id": "Statistic"
+        }
+      },
+      "search": {
+        "title": "Search window",
+        "description": "Statistic: `{statistic_id}`.\n\nGaps are searched in the look-back window. To set the gap yourself, fill in both manual fields; detection is then skipped.",
+        "data": {
+          "lookback": "Look-back",
+          "manual_start": "Manual gap start",
+          "manual_end": "Manual gap end"
+        },
+        "data_description": {
+          "lookback": "How far back from now to search for gaps.",
+          "manual_start": "First hour with no good data.",
+          "manual_end": "Hour of the first good reading after the outage."
+        },
+        "sections": {
+          "detection": {
+            "name": "Detection settings",
+            "data": {
+              "min_gap_hours": "Minimum missing hours",
+              "min_flat_hours": "Minimum flat hours",
+              "spike_factor": "Spike factor",
+              "flat_epsilon": "Flat tolerance",
+              "min_profile_days": "Minimum profile baseline"
+            },
+            "data_description": {
+              "min_gap_hours": "A stretch with at least this many hours without statistics is a gap.",
+              "min_flat_hours": "A stretch with at least this many hours without usage, followed by a spike, is a gap.",
+              "spike_factor": "The spike must be at least this many times the mean hourly usage.",
+              "flat_epsilon": "Hourly changes up to this value count as no usage.",
+              "min_profile_days": "Days of normal data that profile mode needs."
+            }
+          }
+        }
+      },
+      "gap": {
+        "title": "Pick a gap",
+        "description": "{count} gap(s) found. Times are local. Linear spreads the lump evenly. Profile follows your mean usage per hour of the day.",
+        "data": {
+          "gap": "Gap",
+          "distribution": "Distribution"
+        }
+      },
+      "preview": {
+        "title": "Dry run",
+        "description": "- **Statistic:** `{statistic_id}`\n- **Gap:** {start} → {end} ({dead_hours} h)\n- **Distribution:** {distribution}\n- **Amount spread:** {amount}\n- **Rows:** {inserts} insert, {updates} update\n\n{table}\n\nOnly hourly long-term statistics change. 5-minute statistics and state history do not change.\n\n**There is no undo.** To roll back, restore a backup.",
+        "menu_options": {
+          "commit": "Commit",
+          "backup_commit": "Create backup, then commit",
+          "gap": "Back",
+          "cancel": "Cancel"
+        }
+      }
+    },
+    "progress": {
+      "backup": "Creating a backup with your automatic backup settings. Make sure they include the database. Nothing is written until the backup is complete."
+    },
+    "error": {
+      "statistic_not_found": "No statistics exist for this ID.",
+      "not_sum_statistic": "This statistic has no sum. Only cumulative (total) statistics are supported.",
+      "manual_incomplete": "Fill in both manual fields, or leave both empty.",
+      "manual_order": "Manual gap start must be before manual gap end.",
+      "no_data": "No hourly statistics in this window.",
+      "no_gaps": "No gaps found. Increase the look-back or change the detection settings.",
+      "no_anchor_before": "No statistics before the manual gap start.",
+      "no_anchor_after": "No statistics at or after the manual gap end.",
+      "manual_empty": "The manual window contains no hours to fill.",
+      "baseline_too_thin": "Not enough normal data for profile mode. Use linear, or increase the look-back.",
+      "zero_profile": "The usage profile is zero for every gap hour. Use linear.",
+      "meter_reset": "The meter value goes down across this gap (reset). It is not safe to interpolate.",
+      "last_reset_changed": "The last reset changes inside this gap. It is not safe to interpolate."
+    },
+    "abort": {
+      "cancelled": "Cancelled. Nothing was written.",
+      "committed": "Done. {rows} hourly rows written for `{statistic_id}`.",
+      "data_changed": "The statistics changed after the dry run. Nothing was written. Run the wizard again.",
+      "backup_failed": "The backup failed. Nothing was written.",
+      "import_failed": "The recorder rejected the import. Nothing was written: {error}"
+    }
+  },
+  "selector": {
+    "distribution": {
+      "options": {
+        "linear": "Linear",
+        "profile": "Profile (hour of day)"
+      }
+    }
+  }
+}

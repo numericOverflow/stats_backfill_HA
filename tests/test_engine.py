@@ -1,0 +1,217 @@
+"""Tests for the pure-Python backfill engine."""
+
+from datetime import UTC, datetime
+from itertools import accumulate, pairwise
+
+import pytest
+
+from custom_components.stats_backfill.engine import (
+    HOUR,
+    BackfillError,
+    DetectionParams,
+    Gap,
+    Row,
+    build_plan,
+    daily_summary,
+    find_gaps,
+    fingerprint,
+    hour_profile,
+    manual_gap,
+)
+
+BASE = datetime(2026, 10, 1, tzinfo=UTC).timestamp()
+INITIAL = 100.0
+PARAMS = DetectionParams(
+    min_gap_hours=3, min_flat_hours=12, spike_factor=5.0, flat_epsilon=0.0
+)
+
+
+def hourly(usages: list[float]) -> list[Row]:
+    """Return one row per hour; row i holds the cumulative sum after usage i."""
+    return [
+        Row(start=BASE + index * HOUR, sum=INITIAL + total, state=INITIAL + total)
+        for index, total in enumerate(accumulate(usages))
+    ]
+
+
+def drop(rows: list[Row], first: int, last: int) -> list[Row]:
+    """Remove rows with index in `[first, last]`."""
+    return rows[:first] + rows[last + 1 :]
+
+
+def test_find_hole() -> None:
+    rows = drop(hourly([1.0] * 48), 10, 19)
+
+    gaps = find_gaps(rows, PARAMS)
+
+    assert gaps == [
+        Gap(
+            t0=BASE + 9 * HOUR,
+            t1=BASE + 20 * HOUR,
+            missing_hours=10,
+            flat_hours=0,
+            delta=11.0,
+        )
+    ]
+
+
+def test_find_flatline_then_spike() -> None:
+    rows = hourly([1.0] * 10 + [0.0] * 20 + [21.0] + [1.0] * 17)
+
+    gaps = find_gaps(rows, PARAMS)
+
+    assert len(gaps) == 1
+    assert gaps[0].t0 == BASE + 9 * HOUR
+    assert gaps[0].t1 == BASE + 30 * HOUR
+    assert gaps[0].flat_hours == 20
+    assert gaps[0].missing_hours == 0
+
+
+def test_short_flat_run_is_not_a_gap() -> None:
+    rows = hourly(([1.0] * 16 + [0.0] * 8) * 3)
+
+    assert find_gaps(rows, PARAMS) == []
+
+
+def test_trailing_dead_hours_are_not_a_gap() -> None:
+    rows = hourly([1.0] * 10 + [0.0] * 20)
+
+    assert find_gaps(rows, PARAMS) == []
+
+
+def test_manual_gap_uses_rows_outside_window() -> None:
+    rows = hourly([1.0] * 24)
+
+    gap = manual_gap(rows, BASE + 5 * HOUR, BASE + 10 * HOUR)
+
+    assert (gap.t0, gap.t1) == (BASE + 4 * HOUR, BASE + 10 * HOUR)
+    assert gap.flat_hours == 5
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "reason"),
+    [
+        (BASE, BASE + 5 * HOUR, "no_anchor_before"),
+        (BASE + 5 * HOUR, BASE + 30 * HOUR, "no_anchor_after"),
+        (BASE + 5 * HOUR + 1, BASE + 5 * HOUR + 2, "manual_empty"),
+    ],
+)
+def test_manual_gap_errors(start: float, end: float, reason: str) -> None:
+    with pytest.raises(BackfillError) as err:
+        manual_gap(hourly([1.0] * 24), start, end)
+    assert err.value.reason == reason
+
+
+def test_linear_plan_spreads_evenly() -> None:
+    rows = drop(hourly([1.0] * 48), 10, 19)
+    gap = find_gaps(rows, PARAMS)[0]
+
+    plan = build_plan(rows, gap, UTC)
+
+    assert plan.inserts == 10
+    assert plan.updates == 0
+    assert [row.start for row in plan.rows] == [BASE + h * HOUR for h in range(10, 20)]
+    first_sum = INITIAL + 10.0
+    steps = [first_sum, *(row.sum for row in plan.rows), INITIAL + 21.0]
+    assert all(b - a == pytest.approx(1.0) for a, b in pairwise(steps))
+    assert all(row.state == row.sum for row in plan.rows)
+
+
+def test_flatline_plan_updates_existing_rows() -> None:
+    rows = hourly([1.0] * 10 + [0.0] * 20 + [21.0] + [1.0] * 17)
+    gap = find_gaps(rows, PARAMS)[0]
+
+    plan = build_plan(rows, gap, UTC)
+
+    assert (plan.inserts, plan.updates) == (0, 20)
+
+
+def test_plan_rejects_meter_reset() -> None:
+    rows = hourly([1.0] * 5)
+    rows[4] = Row(start=rows[4].start, sum=rows[4].sum, state=0.0)
+    gap = manual_gap(rows, BASE + 2 * HOUR, BASE + 4 * HOUR)
+
+    with pytest.raises(BackfillError) as err:
+        build_plan(rows, gap, UTC)
+    assert err.value.reason == "meter_reset"
+
+
+def test_plan_rejects_sum_decrease() -> None:
+    rows = hourly([1.0] * 5)
+    rows[4] = Row(start=rows[4].start, sum=0.0)
+    gap = manual_gap(rows, BASE + 2 * HOUR, BASE + 4 * HOUR)
+
+    with pytest.raises(BackfillError) as err:
+        build_plan(rows, gap, UTC)
+    assert err.value.reason == "meter_reset"
+
+
+def test_plan_rejects_last_reset_change() -> None:
+    rows = hourly([1.0] * 5)
+    rows[4] = Row(start=rows[4].start, sum=rows[4].sum, last_reset=BASE)
+    gap = manual_gap(rows, BASE + 2 * HOUR, BASE + 4 * HOUR)
+
+    with pytest.raises(BackfillError) as err:
+        build_plan(rows, gap, UTC)
+    assert err.value.reason == "last_reset_changed"
+
+
+def _daytime_only_usage(days: int) -> list[float]:
+    """Usage 1 from 06:00 to 17:59 UTC, 0 otherwise."""
+    return [1.0 if 6 <= hour < 18 else 0.0 for _ in range(days) for hour in range(24)]
+
+
+def test_hour_profile_needs_baseline() -> None:
+    rows = hourly(_daytime_only_usage(3))
+
+    with pytest.raises(BackfillError) as err:
+        hour_profile(rows, [], UTC, min_days=7)
+    assert err.value.reason == "baseline_too_thin"
+
+
+def test_profile_plan_follows_hour_of_day() -> None:
+    rows = drop(hourly(_daytime_only_usage(10)), 24 * 8, 24 * 9 - 1)
+    gap = find_gaps(rows, PARAMS)[0]
+    profile = hour_profile(rows, [gap], UTC, min_days=7)
+
+    plan = build_plan(rows, gap, UTC, profile)
+
+    sums = {row.start: row.sum for row in plan.rows}
+    night = BASE + (24 * 8 + 2) * HOUR
+    assert sums[night] == sums[night - HOUR]
+    noon = BASE + (24 * 8 + 12) * HOUR
+    assert sums[noon] > sums[noon - HOUR]
+
+
+def test_profile_plan_rejects_zero_profile() -> None:
+    rows = hourly([1.0] * 10)
+    gap = manual_gap(rows, BASE + 2 * HOUR, BASE + 4 * HOUR)
+
+    with pytest.raises(BackfillError) as err:
+        build_plan(rows, gap, UTC, [0.0] * 24)
+    assert err.value.reason == "zero_profile"
+
+
+def test_daily_summary_conserves_total() -> None:
+    rows = drop(hourly([1.0] * 96), 30, 60)
+    plan = build_plan(rows, find_gaps(rows, PARAMS)[0], UTC)
+
+    days = daily_summary(rows, plan, UTC)
+
+    assert [day.day.day for day in days] == [2, 3]
+    assert sum(day.before for day in days) == pytest.approx(
+        sum(day.after for day in days)
+    )
+    assert days[0].after == pytest.approx(24.0)
+
+
+def test_fingerprint_detects_change() -> None:
+    rows = hourly([1.0] * 5)
+    changed = [*rows[:2], Row(start=rows[2].start, sum=999.0), *rows[3:]]
+
+    assert fingerprint(rows, BASE, BASE + 4 * HOUR) == fingerprint(
+        list(rows), BASE, BASE + 4 * HOUR
+    )
+    assert fingerprint(rows, BASE, BASE + 4 * HOUR) != fingerprint(
+        changed, BASE, BASE + 4 * HOUR
+    )

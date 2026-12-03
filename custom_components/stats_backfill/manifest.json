@@ -1,0 +1,15 @@
+{
+  "domain": "stats_backfill",
+  "name": "Statistics Backfill",
+  "after_dependencies": ["backup"],
+  "codeowners": ["@numericOverflow"],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/numericOverflow/stats_backfill_HA",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/numericOverflow/stats_backfill_HA/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

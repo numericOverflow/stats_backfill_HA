@@ -1,0 +1,60 @@
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: No actions; the wizard is an options flow.
+  appropriate-polling:
+    status: exempt
+    comment: No polling.
+  brands: todo
+  common-modules: done
+  config-flow-test-coverage: done
+  config-flow: done
+  dependency-transparency: done
+  docs-actions:
+    status: exempt
+    comment: No actions.
+  docs-high-level-description: done
+  docs-installation-instructions: done
+  docs-removal-instructions: done
+  entity-event-setup:
+    status: exempt
+    comment: No entities.
+  entity-unique-id:
+    status: exempt
+    comment: No entities.
+  has-entity-name:
+    status: exempt
+    comment: No entities.
+  runtime-data:
+    status: exempt
+    comment: No runtime data; the wizard holds its own state.
+  test-before-configure:
+    status: exempt
+    comment: No device or service to connect to.
+  test-before-setup:
+    status: exempt
+    comment: No device or service to connect to.
+  unique-config-entry: done
+
+  # Silver
+  action-exceptions:
+    status: exempt
+    comment: No actions.
+  config-entry-unloading: done
+  docs-configuration-parameters: done
+  docs-installation-parameters: done
+  entity-unavailable:
+    status: exempt
+    comment: No entities.
+  integration-owner: done
+  log-when-unavailable:
+    status: exempt
+    comment: No device or service to connect to.
+  parallel-updates:
+    status: exempt
+    comment: No entities.
+  reauthentication-flow:
+    status: exempt
+    comment: No authentication.
+  test-coverage: done

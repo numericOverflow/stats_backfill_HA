@@ -1,0 +1,6 @@
+{
+  "name": "Statistics Backfill",
+  "render_readme": true,
+  "homeassistant": "2026.10.0",
+  "content_in_root": false
+}
