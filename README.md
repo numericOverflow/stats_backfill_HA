@@ -6,6 +6,8 @@ It uses only the public recorder statistics API. It does not use SQL and does no
 
 ![Hourly statistics before and after a backfill: the outage lump is spread over the missing hours](docs/images/00_animated_stats_fix.gif)
 
+# It's not perfect, but it's far better than nothing.
+It might eat your babies and break your data, but it probably wont.©  It should clean up your stats a bit and as with everything, take a backup before you do anything and ***use at your own risk***.  I guided AI to make this. I would say it's slightly better than vibe coded trash but it's got vibe-tendencies. I vetted for my needs and seems to work good enough for me.  You're welcome to use it too, but don't complain if it breaks or doesn't fit your super-duper niche situation just exactly right. [YMMV](https://en.wiktionary.org/wiki/your_mileage_may_vary)
 ## What it changes
 
 - Changes: hourly long-term statistics (`sum` and `state`) for the hours between the last good row and the first row after the outage. Missing hours are inserted. Flat hours are updated.
@@ -27,7 +29,7 @@ Only the hourly long-term statistics are repaired. Views built on them show the 
 - Statistics graph and statistic cards with an hourly or longer period.
 - History graphs for time ranges older than the recorder keeps raw states.
 
-## Install
+## How to Install
 
 1. HACS → Custom repositories → add `https://github.com/numericOverflow/stats_backfill_HA` as an Integration.
 2. Install **Statistics Backfill** and restart Home Assistant.
@@ -35,7 +37,7 @@ Only the hourly long-term statistics are repaired. Views built on them show the 
 
 Requires Home Assistant 2026.10 or later.
 
-## Use
+## How to Use
 
 Settings → Devices & services → Statistics Backfill → **Configure**.
 
